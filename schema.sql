@@ -443,3 +443,10 @@ create policy pay_adj_admin_select on public.pay_adjustments for select to authe
 create policy pay_adj_admin_insert on public.pay_adjustments for insert to authenticated with check ((select public.is_admin()));
 create policy pay_adj_admin_update on public.pay_adjustments for update to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
 create policy pay_adj_admin_delete on public.pay_adjustments for delete to authenticated using ((select public.is_admin()));
+
+-- =============================================================
+-- 追加：訪問先ごとの時給・交通費（1回あたり）
+-- =============================================================
+alter table public.visits
+  add column hourly_rate integer check (hourly_rate is null or hourly_rate >= 0),
+  add column transport integer check (transport is null or transport >= 0);

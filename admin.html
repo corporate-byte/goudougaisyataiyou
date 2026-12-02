@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700&family=Zen+Maru+Gothic:wght@500;700&display=swap">
-<link rel="stylesheet" href="common.css?v=202612021227">
+<link rel="stylesheet" href="common.css?v=202612021229">
 </head>
 <body>
 <div class="wrap">
@@ -160,8 +160,11 @@
           <form class="row" id="visit-form">
             <label class="f" style="flex:2 1 180px">訪問先の名前<input id="vs-name" required placeholder="例）山本 太郎"></label>
             <label class="f" style="flex:1 1 150px">サービス種別<select id="vs-svc"></select></label>
+            <label class="f" style="flex:0 1 120px">時給（円・任意）<input type="number" id="vs-rate" min="0" step="1" placeholder="例）2000"></label>
+            <label class="f" style="flex:0 1 130px">交通費／回（円・任意）<input type="number" id="vs-trans" min="0" step="1" placeholder="例）300"></label>
             <button class="btn primary" type="submit">追加</button>
           </form>
+          <p class="muted small" style="margin:0">時給を入れた訪問先は、誰が行ってもその時給で計算します（空欄ならサービス種別→スタッフの時給の順）。交通費／回は、そこに1回行くごとにスタッフの交通費に足されます。</p>
           <div id="visit-list" class="list"></div>
         </div>
         <div class="card stack">
@@ -201,8 +204,8 @@
 <div id="toast" aria-live="polite"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
-<script src="config.js?v=202612021227"></script>
-<script src="common.js?v=202612021227"></script>
+<script src="config.js?v=202612021229"></script>
+<script src="common.js?v=202612021229"></script>
 <script>
 'use strict';
 const A = { uid: null, me: null, staff: [], profiles: [], services: [], visits: [], settings: { night_rate: 25, ot_rate: 25, ot_hours: 8, accompany_pct: 100 },
@@ -223,8 +226,10 @@ const serviceOfVisit = name => { const v = A.visits.find(x => x.name === name); 
 const dupMsg = e => /duplicate key|already exists/i.test((e && e.message) || '');
 /* 1件ごとの時給：サービス種別に時給があればそれ、なければスタッフの時給。同行なら設定の%を掛ける */
 function rateOf(r, s) {
+  /* 時給：訪問先の時給 → サービス種別の時給 → スタッフの時給 */
+  const v = A.visits.find(x => x.name === r.visit);
   const svc = A.services.find(t => t.name === r.service);
-  let rate = svc && svc.hourly_rate != null ? Number(svc.hourly_rate) : (Number(s.wage) || 0);
+  let rate = v && v.hourly_rate != null ? Number(v.hourly_rate) : svc && svc.hourly_rate != null ? Number(svc.hourly_rate) : (Number(s.wage) || 0);
   if (r.accompany) rate = rate * (Number(A.settings.accompany_pct ?? 100) / 100);
   return rate;
 }
@@ -255,11 +260,14 @@ function payFor(s, recs) {
   let ot = 0, otP = 0;
   Object.values(day).forEach(d => { const o = Math.max(0, d.work - limit); if (o && d.work) { ot += o; otP += o * (d.amt / d.work) * (c.ot_rate / 100); } });
   const days = Object.keys(day).length, visits = recs.length - open, amt = Number(s.transport) || 0, tt = s.transport_type || 'day';
-  const transBase = tt === 'none' ? 0 : tt === 'month' ? (days ? amt : 0) : tt === 'visit' ? visits * amt : days * amt;
+  const transStaff = tt === 'none' ? 0 : tt === 'month' ? (days ? amt : 0) : tt === 'visit' ? visits * amt : days * amt;
+  /* 訪問先ごとの交通費（1回あたり）を、行った回数分足す */
+  const transVisit = recs.reduce((a, r) => { if (!r.outAt) return a; const v = A.visits.find(x => x.name === r.visit); return a + (v && v.transport != null ? Number(v.transport) : 0); }, 0);
+  const transBase = transStaff + transVisit;
   const adj = A.adjust.get(s.id), transAdj = adj ? Number(adj.transport_extra) || 0 : 0;
   const trans = Math.max(0, transBase + transAdj);
   base = Math.round(base); nightP = Math.round(nightP); otP = Math.round(otP);
-  return { s, days, work, night, ot, base, nightP, otP, trans, transBase, transAdj, transMemo: adj ? adj.memo : '', total: base + nightP + otP + trans, open, visits };
+  return { s, days, work, night, ot, base, nightP, otP, trans, transBase, transStaff, transVisit, transAdj, transMemo: adj ? adj.memo : '', total: base + nightP + otP + trans, open, visits };
 }
 
 /* PostgREST は1回1000行までなので、範囲指定で全部取る */
@@ -388,7 +396,10 @@ function renderSettings() {
   fillSelect($('#vs-svc'), svcOpts, '（種別なし）');
   const optHtml = id => `<option value="">（種別なし）</option>` + A.services.map(s => `<option value="${esc(s.id)}"${s.id === id ? ' selected' : ''}>${esc(s.name)}</option>`).join('');
   $('#visit-list').innerHTML = A.visits.length ? A.visits.map(v => `<div class="li" style="flex-wrap:wrap"><div style="flex:1 1 180px"><strong>${esc(v.name)}</strong>${v.active ? '' : ' <span class="pill mute">休止中</span>'}</div>
-    <div class="row" style="align-items:center"><select data-visit-svc="${v.id}" style="width:150px">${optHtml(v.service_type_id)}</select>
+    <div class="row" style="align-items:center">
+    <label class="f" style="width:105px">時給<input type="number" min="0" step="1" data-visit-rate="${v.id}" value="${v.hourly_rate ?? ''}" placeholder="—"></label>
+    <label class="f" style="width:105px">交通費／回<input type="number" min="0" step="1" data-visit-trans="${v.id}" value="${v.transport ?? ''}" placeholder="—"></label>
+    <label class="f" style="width:150px">サービス種別<select data-visit-svc="${v.id}">${optHtml(v.service_type_id)}</select></label>
     <button class="btn sm" type="button" data-visit-rename="${v.id}">名前変更</button>
     <button class="btn sm" type="button" data-visit-toggle="${v.id}">${v.active ? '休止' : '再開'}</button>
     <button class="btn sm danger" type="button" data-visit-del="${v.id}">削除</button></div></div>`).join('') : '<div class="empty">まだ訪問先がありません。上のフォームから追加してください</div>';
@@ -402,7 +413,7 @@ function renderPay(recs) {
   $('#ad-pay').innerHTML = P.length ? P.map(p => `<tr><td><strong>${esc(p.s.name)}</strong>${p.open ? ` <span class="pill warn">退勤なし${p.open}件</span>` : ''}</td><td class="r">${yen(p.s.wage)}</td><td class="r">${p.days}</td><td class="r">${hhmm(p.work)}</td><td class="r">${hhmm(p.night)}</td><td class="r">${hhmm(p.ot)}</td><td class="r">${yen(p.base)}</td><td class="r">${yen(p.nightP)}</td><td class="r">${yen(p.otP)}</td><td class="r"><button type="button" class="btn link" style="padding:0;color:var(--ink)" data-trans-adj="${p.s.id}" title="押すとこの月の交通費を調整できます">${yen(p.trans)}</button>${p.transAdj ? `<div class="muted small">調整 ${p.transAdj > 0 ? '+' : ''}${yen(p.transAdj).replace('¥-', '−¥')}</div>` : ''}</td><td class="r"><strong>${yen(p.total)}</strong></td></tr>`).join('') : '<tr><td colspan="11" class="empty">スタッフを登録すると、ここに給与が計算されます</td></tr>';
   $('#ad-pay-foot').innerHTML = P.length ? `<tr><td>合計</td><td></td><td class="r">${sum('days')}</td><td class="r">${hhmm(sum('work'))}</td><td class="r">${hhmm(sum('night'))}</td><td class="r">${hhmm(sum('ot'))}</td><td class="r">${yen(sum('base'))}</td><td class="r">${yen(sum('nightP'))}</td><td class="r">${yen(sum('otP'))}</td><td class="r">${yen(sum('trans'))}</td><td class="r">${yen(sum('total'))}</td></tr>` : '';
   $('#ad-pay-kpi').innerHTML = `<div class="kpi"><b class="num">${yen(sum('total'))}</b><span>${m.replace('-', '年')}月の支給額合計</span></div><div class="kpi"><b class="num">${hhmm(sum('work'))}</b><span>総実働時間</span></div><div class="kpi"><b class="num">${P.filter(p => p.days).length}人</b><span>出勤したスタッフ</span></div>`;
-  $('#ad-pay-note').textContent = `計算ルール：実働＝退勤−出勤−休憩。時給は、訪問先のサービス種別に時給があればその額、なければスタッフの時給（表の「時給」列）。同行は時給の${c.accompany_pct ?? 100}%。夜間支援（${nightLabel(c)}）は${c.night_rate}%、1日の実働合計（訪問をまたいで合算）が${c.ot_hours}時間を超えた分は${c.ot_rate}%を時給に上乗せ。交通費はスタッフごとの設定（1日あたり・1訪問あたり・月額・なし）で計算し、表の交通費の金額を押すとその月だけ実費などを足し引きできます。退勤が記録されていない日は計算に入りません。社会保険・所得税を引く前の金額です。`;
+  $('#ad-pay-note').textContent = `計算ルール：実働＝退勤−出勤−休憩。時給は、訪問先に時給があればその額、なければ訪問先のサービス種別の時給、それもなければスタッフの時給（表の「時給」列）。同行は時給の${c.accompany_pct ?? 100}%。夜間支援（${nightLabel(c)}）は${c.night_rate}%、1日の実働合計（訪問をまたいで合算）が${c.ot_hours}時間を超えた分は${c.ot_rate}%を時給に上乗せ。交通費はスタッフごとの設定（1日あたり・1訪問あたり・月額・なし）に、訪問先ごとの交通費（1回あたり）を足して計算し、表の交通費の金額を押すとその月だけ実費などを足し引きできます。退勤が記録されていない日は計算に入りません。社会保険・所得税を引く前の金額です。`;
 }
 function renderShifts(shifts) {
   const days = [...Array(7)].map((_, i) => addDays(A.weekStart, i));
@@ -666,9 +677,10 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   $('#visit-form').addEventListener('submit', async e => {
     e.preventDefault(); const name = $('#vs-name').value.trim(); if (!name) return;
-    const { error } = await sb.from('visits').insert({ name, service_type_id: $('#vs-svc').value || null });
+    const num = v => (v === '' ? null : Math.max(0, Math.round(Number(v) || 0)));
+    const { error } = await sb.from('visits').insert({ name, service_type_id: $('#vs-svc').value || null, hourly_rate: num($('#vs-rate').value), transport: num($('#vs-trans').value) });
     if (error) { toast(dupMsg(error) ? 'その名前の訪問先はすでにあります' : errText(error), 'bad'); return; }
-    toast(`${name} を追加しました`); $('#vs-name').value = ''; await loadBase(); render();
+    toast(`${name} を追加しました`); $('#vs-name').value = ''; $('#vs-rate').value = ''; $('#vs-trans').value = ''; await loadBase(); render();
   });
   $('#svc-form').addEventListener('submit', async e => {
     e.preventDefault(); const name = $('#svc-name').value.trim(); if (!name) return;
@@ -678,7 +690,17 @@ document.addEventListener('DOMContentLoaded', () => {
     toast(`${name} を追加しました`); $('#svc-name').value = ''; $('#svc-rate').value = ''; await loadBase(); render();
   });
   document.addEventListener('change', async e => {
-    const id = e.target.dataset && e.target.dataset.visitSvc; if (!id) return;
+    /* 訪問先ごとの時給・交通費：入力欄から離れたら保存（空欄＝設定なし） */
+    const ds = e.target.dataset || {};
+    if (ds.visitRate || ds.visitTrans) {
+      const vid = ds.visitRate || ds.visitTrans, col = ds.visitRate ? 'hourly_rate' : 'transport';
+      const val = e.target.value === '' ? null : Math.max(0, Math.round(Number(e.target.value) || 0));
+      const v = A.visits.find(x => x.id === vid);
+      const r = await run(sb.from('visits').update({ [col]: val }).eq('id', vid), `${v ? v.name : '訪問先'} の${col === 'hourly_rate' ? '時給' : '交通費'}を${val == null ? '空欄（設定なし）に' : yen(val) + 'に'}しました`);
+      if (r.ok) { await loadBase(); render(); }
+      return;
+    }
+    const id = ds.visitSvc; if (!id) return;
     const r = await run(sb.from('visits').update({ service_type_id: e.target.value || null }).eq('id', id), 'サービス種別を変更しました（これからの打刻に反映されます）');
     if (r.ok) { await loadBase(); render(); }
   });
@@ -706,7 +728,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const m = $('#ad-pay-month').value, s = p.s, amt = Number(s.transport) || 0, tt = s.transport_type || 'day';
       const how = tt === 'none' ? '交通費なし' : tt === 'month' ? `月額 ${yen(amt)}（この月の出勤 ${p.days}日）` : tt === 'visit' ? `${yen(amt)} × ${p.visits}訪問` : `${yen(amt)} × ${p.days}日`;
       openModal(`${s.name} さんの交通費（${m.replace('-', '年')}月）`, `
-        <div class="card" style="background:var(--sunk)"><div class="muted small">設定どおりの金額</div><div class="num" style="font-size:1.3rem;font-weight:700">${yen(p.transBase)}</div><div class="muted small">${esc(how)}</div></div>
+        <div class="card" style="background:var(--sunk)"><div class="muted small">設定どおりの金額</div><div class="num" style="font-size:1.3rem;font-weight:700">${yen(p.transBase)}</div><div class="muted small">スタッフの設定：${esc(how)} ＝ ${yen(p.transStaff)}</div>${p.transVisit ? `<div class="muted small">訪問先ごとの交通費：＋${yen(p.transVisit)}</div>` : ''}</div>
         <label class="f">この月だけ足す・引く金額（円）　引くときは「-500」のようにマイナスで<input type="number" name="extra" step="1" value="${esc(p.transAdj || 0)}"></label>
         <label class="f">メモ（任意）<input name="memo" value="${esc(p.transMemo || '')}" placeholder="例）ガソリン代 実費 1,200円、駐車場代"></label>
         <p class="muted small" style="margin:0">スタッフごとの計算のしかた（1日あたり・1訪問あたり・月額）は、「スタッフ」タブの「編集」で変えられます。</p>`, '保存', async f => {
