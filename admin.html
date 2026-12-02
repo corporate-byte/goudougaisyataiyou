@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700&family=Zen+Maru+Gothic:wght@500;700&display=swap">
-<link rel="stylesheet" href="common.css?v=202611261536">
+<link rel="stylesheet" href="common.css?v=202612021227">
 </head>
 <body>
 <div class="wrap">
@@ -132,12 +132,12 @@
           <div class="row">
             <label class="f" style="flex:2 1 160px">名前<input id="sf-name" required placeholder="例）山田 花子"></label>
             <label class="f" style="flex:1 1 110px">時給（円）<input type="number" id="sf-wage" min="0" step="1" required value="1100"></label>
-            <label class="f" style="flex:1 1 110px">交通費（円/日）<input type="number" id="sf-trans" min="0" step="1" value="0"></label>
+            <span id="sf-trans-wrap" style="display:contents"></span>
             <label class="f" style="flex:1 1 110px">シフト表の色<span id="sf-color-wrap"></span></label>
             <button class="btn primary" type="submit">追加</button>
           </div>
         </form>
-        <div class="tbl-wrap"><table><thead><tr><th>名前</th><th class="r">時給</th><th class="r">交通費/日</th><th>ログイン用アカウント</th><th></th></tr></thead><tbody id="ad-staff"></tbody></table></div>
+        <div class="tbl-wrap"><table><thead><tr><th>名前</th><th class="r">時給</th><th class="r">交通費</th><th>ログイン用アカウント</th><th></th></tr></thead><tbody id="ad-staff"></tbody></table></div>
         <div class="card">
           <h3>登録されたアカウント</h3>
           <p class="muted small" style="margin:4px 0 10px">スタッフが staff.html でアカウント登録すると、ここに出ます。スタッフ名を選んで「保存」すると、その人が出勤・退勤できるようになります。</p>
@@ -201,8 +201,8 @@
 <div id="toast" aria-live="polite"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
-<script src="config.js?v=202611261536"></script>
-<script src="common.js?v=202611261536"></script>
+<script src="config.js?v=202612021227"></script>
+<script src="common.js?v=202612021227"></script>
 <script>
 'use strict';
 const A = { uid: null, me: null, staff: [], profiles: [], services: [], visits: [], settings: { night_rate: 25, ot_rate: 25, ot_hours: 8, accompany_pct: 100 },
@@ -228,6 +228,20 @@ function rateOf(r, s) {
   if (r.accompany) rate = rate * (Number(A.settings.accompany_pct ?? 100) / 100);
   return rate;
 }
+/* ---------- 交通費 ---------- */
+const TRANSPORT_TYPES = [['day', '1日あたり'], ['visit', '1訪問あたり'], ['month', '月額（出勤した月だけ）'], ['none', 'なし']];
+const transportLabel = s => {
+  const amt = Number(s.transport) || 0, t = s.transport_type || 'day';
+  return t === 'none' ? 'なし' : t === 'month' ? `${yen(amt)}／月` : t === 'visit' ? `${yen(amt)}／訪問` : `${yen(amt)}／日`;
+};
+const transportFields = (type, amt, ids) => `<label class="f"${ids ? ' style="flex:1 1 150px"' : ''}>交通費の計算<select ${ids ? 'id="sf-ttype"' : 'name="transport_type"'}>${TRANSPORT_TYPES.map(([v, t]) => `<option value="${v}"${v === (type || 'day') ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+  <label class="f"${ids ? ' style="flex:1 1 110px"' : ''}>交通費の金額（円）<input type="number" ${ids ? 'id="sf-trans"' : 'name="transport"'} min="0" step="1" value="${esc(amt ?? 0)}"></label>`;
+A.adjust = new Map();   // staff_id → { transport_extra, memo }（給与計算の月の分）
+async function loadAdjust() {
+  const { data, error } = await sb.from('pay_adjustments').select('*').eq('month', $('#ad-pay-month').value);
+  if (error) { toast(errText(error), 'bad'); return; }
+  A.adjust = new Map((data || []).map(a => [a.staff_id, a]));
+}
 /* 1人分の給与（残業は1日の実働合計で判定し、その日の平均時給で割増） */
 function payFor(s, recs) {
   const c = A.settings, limit = Math.round((Number(c.ot_hours) || 8) * 60), day = {};
@@ -240,9 +254,12 @@ function payFor(s, recs) {
   });
   let ot = 0, otP = 0;
   Object.values(day).forEach(d => { const o = Math.max(0, d.work - limit); if (o && d.work) { ot += o; otP += o * (d.amt / d.work) * (c.ot_rate / 100); } });
-  const days = Object.keys(day).length, trans = days * (Number(s.transport) || 0);
+  const days = Object.keys(day).length, visits = recs.length - open, amt = Number(s.transport) || 0, tt = s.transport_type || 'day';
+  const transBase = tt === 'none' ? 0 : tt === 'month' ? (days ? amt : 0) : tt === 'visit' ? visits * amt : days * amt;
+  const adj = A.adjust.get(s.id), transAdj = adj ? Number(adj.transport_extra) || 0 : 0;
+  const trans = Math.max(0, transBase + transAdj);
   base = Math.round(base); nightP = Math.round(nightP); otP = Math.round(otP);
-  return { s, days, work, night, ot, base, nightP, otP, trans, total: base + nightP + otP + trans, open, visits: recs.length - open };
+  return { s, days, work, night, ot, base, nightP, otP, trans, transBase, transAdj, transMemo: adj ? adj.memo : '', total: base + nightP + otP + trans, open, visits };
 }
 
 /* PostgREST は1回1000行までなので、範囲指定で全部取る */
@@ -311,7 +328,7 @@ async function reloadAll() {
   await Promise.all([
     loadRecordsRange(addDays(t, -1), t), loadOpenRecords(),
     loadMonth($('#ad-att-month').value, true), loadMonth($('#ad-pay-month').value, true),
-    loadShifts(addDays(A.weekStart, -1), addDays(A.weekStart, 7)), loadShifts(t, t), loadNotes(), loadCalMonth(),
+    loadShifts(addDays(A.weekStart, -1), addDays(A.weekStart, 7)), loadShifts(t, t), loadNotes(), loadCalMonth(), loadAdjust(),
   ]);
   render();
 }
@@ -382,10 +399,10 @@ function renderPay(recs) {
   const m = $('#ad-pay-month').value, c = A.settings;
   A.payRows = A.staff.map(s => payFor(s, recs.filter(r => r.staffId === s.id && r.date.startsWith(m)))).filter(p => p.days || p.open || p.s.active);
   const P = A.payRows, sum = k => P.reduce((a, p) => a + p[k], 0);
-  $('#ad-pay').innerHTML = P.length ? P.map(p => `<tr><td><strong>${esc(p.s.name)}</strong>${p.open ? ` <span class="pill warn">退勤なし${p.open}件</span>` : ''}</td><td class="r">${yen(p.s.wage)}</td><td class="r">${p.days}</td><td class="r">${hhmm(p.work)}</td><td class="r">${hhmm(p.night)}</td><td class="r">${hhmm(p.ot)}</td><td class="r">${yen(p.base)}</td><td class="r">${yen(p.nightP)}</td><td class="r">${yen(p.otP)}</td><td class="r">${yen(p.trans)}</td><td class="r"><strong>${yen(p.total)}</strong></td></tr>`).join('') : '<tr><td colspan="11" class="empty">スタッフを登録すると、ここに給与が計算されます</td></tr>';
+  $('#ad-pay').innerHTML = P.length ? P.map(p => `<tr><td><strong>${esc(p.s.name)}</strong>${p.open ? ` <span class="pill warn">退勤なし${p.open}件</span>` : ''}</td><td class="r">${yen(p.s.wage)}</td><td class="r">${p.days}</td><td class="r">${hhmm(p.work)}</td><td class="r">${hhmm(p.night)}</td><td class="r">${hhmm(p.ot)}</td><td class="r">${yen(p.base)}</td><td class="r">${yen(p.nightP)}</td><td class="r">${yen(p.otP)}</td><td class="r"><button type="button" class="btn link" style="padding:0;color:var(--ink)" data-trans-adj="${p.s.id}" title="押すとこの月の交通費を調整できます">${yen(p.trans)}</button>${p.transAdj ? `<div class="muted small">調整 ${p.transAdj > 0 ? '+' : ''}${yen(p.transAdj).replace('¥-', '−¥')}</div>` : ''}</td><td class="r"><strong>${yen(p.total)}</strong></td></tr>`).join('') : '<tr><td colspan="11" class="empty">スタッフを登録すると、ここに給与が計算されます</td></tr>';
   $('#ad-pay-foot').innerHTML = P.length ? `<tr><td>合計</td><td></td><td class="r">${sum('days')}</td><td class="r">${hhmm(sum('work'))}</td><td class="r">${hhmm(sum('night'))}</td><td class="r">${hhmm(sum('ot'))}</td><td class="r">${yen(sum('base'))}</td><td class="r">${yen(sum('nightP'))}</td><td class="r">${yen(sum('otP'))}</td><td class="r">${yen(sum('trans'))}</td><td class="r">${yen(sum('total'))}</td></tr>` : '';
   $('#ad-pay-kpi').innerHTML = `<div class="kpi"><b class="num">${yen(sum('total'))}</b><span>${m.replace('-', '年')}月の支給額合計</span></div><div class="kpi"><b class="num">${hhmm(sum('work'))}</b><span>総実働時間</span></div><div class="kpi"><b class="num">${P.filter(p => p.days).length}人</b><span>出勤したスタッフ</span></div>`;
-  $('#ad-pay-note').textContent = `計算ルール：実働＝退勤−出勤−休憩。時給は、訪問先のサービス種別に時給があればその額、なければスタッフの時給（表の「時給」列）。同行は時給の${c.accompany_pct ?? 100}%。夜間支援（${nightLabel(c)}）は${c.night_rate}%、1日の実働合計（訪問をまたいで合算）が${c.ot_hours}時間を超えた分は${c.ot_rate}%を時給に上乗せ。交通費は出勤日数×1日額。退勤が記録されていない日は計算に入りません。社会保険・所得税を引く前の金額です。`;
+  $('#ad-pay-note').textContent = `計算ルール：実働＝退勤−出勤−休憩。時給は、訪問先のサービス種別に時給があればその額、なければスタッフの時給（表の「時給」列）。同行は時給の${c.accompany_pct ?? 100}%。夜間支援（${nightLabel(c)}）は${c.night_rate}%、1日の実働合計（訪問をまたいで合算）が${c.ot_hours}時間を超えた分は${c.ot_rate}%を時給に上乗せ。交通費はスタッフごとの設定（1日あたり・1訪問あたり・月額・なし）で計算し、表の交通費の金額を押すとその月だけ実費などを足し引きできます。退勤が記録されていない日は計算に入りません。社会保険・所得税を引く前の金額です。`;
 }
 function renderShifts(shifts) {
   const days = [...Array(7)].map((_, i) => addDays(A.weekStart, i));
@@ -529,7 +546,7 @@ function updateShiftPreview() {
 function renderStaff() {
   $('#ad-staff').innerHTML = A.staff.length ? A.staff.map(s => {
     const acc = A.profiles.filter(p => p.staff_id === s.id);
-    return `<tr><td><span class="legend" style="color:${staffColor(s.id)};border:0;padding:0"><i style="background:${staffColor(s.id)}"></i>${esc(s.name)}</span>${s.active ? '' : ' <span class="pill mute">退職</span>'}</td><td class="r">${yen(s.wage)}</td><td class="r">${yen(s.transport)}</td><td>${acc.map(p => `<span class="pill good">${esc(loginLabel(p.email) || p.display_name)}</span>${isIdLogin(p.email) ? ` <button class="btn sm" type="button" data-code-reset="${p.id}">コード再発行</button>` : ''}`).join(' ') || `<button class="btn sm primary" type="button" data-code-new="${s.id}">ID・コードを発行</button>`}</td><td><button class="btn sm" type="button" data-staff-edit="${s.id}">編集</button> <button class="btn sm danger" type="button" data-staff-del="${s.id}">削除</button></td></tr>`;
+    return `<tr><td><span class="legend" style="color:${staffColor(s.id)};border:0;padding:0"><i style="background:${staffColor(s.id)}"></i>${esc(s.name)}</span>${s.active ? '' : ' <span class="pill mute">退職</span>'}</td><td class="r">${yen(s.wage)}</td><td class="r">${transportLabel(s)}</td><td>${acc.map(p => `<span class="pill good">${esc(loginLabel(p.email) || p.display_name)}</span>${isIdLogin(p.email) ? ` <button class="btn sm" type="button" data-code-reset="${p.id}">コード再発行</button>` : ''}`).join(' ') || `<button class="btn sm primary" type="button" data-code-new="${s.id}">ID・コードを発行</button>`}</td><td><button class="btn sm" type="button" data-staff-edit="${s.id}">編集</button> <button class="btn sm danger" type="button" data-staff-del="${s.id}">削除</button></td></tr>`;
   }).join('') : '<tr><td colspan="5" class="empty">まだスタッフがいません。上のフォームから追加してください</td></tr>';
   const opts = A.staff.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
   const sorted = A.profiles.slice().sort((a, b) => (a.staff_id ? 1 : 0) - (b.staff_id ? 1 : 0));
@@ -575,12 +592,13 @@ document.addEventListener('DOMContentLoaded', () => {
   const m = today().slice(0, 7);
   ['#ad-att-month', '#ad-pay-month'].forEach(s => { $(s).value = m; });
   $('#sf-color-wrap').innerHTML = colorSelect('', '', 'sf-color');
+  $('#sf-trans-wrap').innerHTML = transportFields('day', 0, true);
   const d = new Date(); d.setDate(d.getDate() - d.getDay()); A.weekStart = dk(d.getTime());
   setupTabs('#ad-tabs', 'ct-ad-tab');
   $('#logout').addEventListener('click', signOut);
   $('#refresh').addEventListener('click', async () => { await reloadAll(); toast('最新の状態にしました'); });
   $('#ad-att-month').addEventListener('input', async e => { await loadMonth(e.target.value); await loadNoteKeys(); render(); });
-  $('#ad-pay-month').addEventListener('input', async e => { await loadMonth(e.target.value); render(); });
+  $('#ad-pay-month').addEventListener('input', async e => { await Promise.all([loadMonth(e.target.value), loadAdjust()]); render(); });
   $('#ad-att-staff').addEventListener('input', render);
   let careTimer; const careReload = () => { clearTimeout(careTimer); careTimer = setTimeout(async () => { await loadNotes(); renderCare(); }, 350); };
   $('#ad-care-res').addEventListener('input', careReload); $('#ad-care-date').addEventListener('input', careReload);
@@ -613,7 +631,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   $('#staff-form').addEventListener('submit', async e => {
     e.preventDefault(); const name = $('#sf-name').value.trim(); if (!name) return;
-    const r = await run(sb.from('staff').insert({ name, wage: Number($('#sf-wage').value) || 0, transport: Number($('#sf-trans').value) || 0, color: $('#sf-color').value || '' }), `${name} さんを追加しました`);
+    const r = await run(sb.from('staff').insert({ name, wage: Number($('#sf-wage').value) || 0, transport: Number($('#sf-trans').value) || 0, transport_type: $('#sf-ttype').value, color: $('#sf-color').value || '' }), `${name} さんを追加しました`);
     if (r.ok) { $('#sf-name').value = ''; await loadBase(); render(); }
   });
   $('#sh-days').innerHTML = WEEK.map((w, i) => `<button type="button" class="chip" aria-pressed="false" data-i="${i}">${w}</button>`).join('');
@@ -682,6 +700,26 @@ document.addEventListener('DOMContentLoaded', () => {
       await loadNotes(); renderCare(); window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+    if (ds.transAdj) {
+      /* この月だけの交通費の調整（実費の追加、差し引きなど） */
+      const p = A.payRows.find(x => x.s.id === ds.transAdj); if (!p) return;
+      const m = $('#ad-pay-month').value, s = p.s, amt = Number(s.transport) || 0, tt = s.transport_type || 'day';
+      const how = tt === 'none' ? '交通費なし' : tt === 'month' ? `月額 ${yen(amt)}（この月の出勤 ${p.days}日）` : tt === 'visit' ? `${yen(amt)} × ${p.visits}訪問` : `${yen(amt)} × ${p.days}日`;
+      openModal(`${s.name} さんの交通費（${m.replace('-', '年')}月）`, `
+        <div class="card" style="background:var(--sunk)"><div class="muted small">設定どおりの金額</div><div class="num" style="font-size:1.3rem;font-weight:700">${yen(p.transBase)}</div><div class="muted small">${esc(how)}</div></div>
+        <label class="f">この月だけ足す・引く金額（円）　引くときは「-500」のようにマイナスで<input type="number" name="extra" step="1" value="${esc(p.transAdj || 0)}"></label>
+        <label class="f">メモ（任意）<input name="memo" value="${esc(p.transMemo || '')}" placeholder="例）ガソリン代 実費 1,200円、駐車場代"></label>
+        <p class="muted small" style="margin:0">スタッフごとの計算のしかた（1日あたり・1訪問あたり・月額）は、「スタッフ」タブの「編集」で変えられます。</p>`, '保存', async f => {
+        const extra = Math.round(Number(f.extra) || 0), memo = (f.memo || '').trim();
+        const q = !extra && !memo
+          ? sb.from('pay_adjustments').delete().eq('staff_id', s.id).eq('month', m)
+          : sb.from('pay_adjustments').upsert({ staff_id: s.id, month: m, transport_extra: extra, memo, updated_at: new Date().toISOString() });
+        const r = await run(q, '交通費を保存しました');
+        if (r.ok) { await loadAdjust(); render(); }
+        return r.ok;
+      });
+      return;
+    }
     if (ds.recEdit) recordModal(A.records.get(ds.recEdit));
     else if (ds.recDel) armDelete(el, async () => { const r = await run(sb.from('records').delete().eq('id', ds.recDel), '勤務記録を削除しました'); if (r.ok) { A.records.delete(ds.recDel); render(); } });
     else if (ds.shiftOpen) { const s = A.shifts.get(ds.shiftOpen); if (s) shiftModal(s); }
@@ -723,8 +761,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     else if (ds.staffEdit) {
       const s = staffById(ds.staffEdit); if (!s) return;
-      openModal('スタッフを編集', `<label class="f">名前<input name="name" required value="${esc(s.name)}"></label><div class="grid2"><label class="f">時給（円）<input type="number" name="wage" min="0" value="${esc(s.wage)}"></label><label class="f">交通費（円/日）<input type="number" name="transport" min="0" value="${esc(s.transport)}"></label></div><label class="f">シフト表の色${colorSelect('color', s.color)}</label><label class="f">在籍<select name="active"><option value="1"${s.active ? ' selected' : ''}>在籍中</option><option value="0"${s.active ? '' : ' selected'}>退職（シフトの候補から外す）</option></select></label>`, '保存', async f => {
-        const r = await run(sb.from('staff').update({ name: f.name.trim(), wage: Number(f.wage) || 0, transport: Number(f.transport) || 0, active: f.active === '1', color: f.color || '' }).eq('id', s.id), '保存しました');
+      openModal('スタッフを編集', `<label class="f">名前<input name="name" required value="${esc(s.name)}"></label><div class="grid2"><label class="f">時給（円）<input type="number" name="wage" min="0" value="${esc(s.wage)}"></label></div><div class="grid2">${transportFields(s.transport_type, s.transport, false)}</div><label class="f">シフト表の色${colorSelect('color', s.color)}</label><label class="f">在籍<select name="active"><option value="1"${s.active ? ' selected' : ''}>在籍中</option><option value="0"${s.active ? '' : ' selected'}>退職（シフトの候補から外す）</option></select></label>`, '保存', async f => {
+        const r = await run(sb.from('staff').update({ name: f.name.trim(), wage: Number(f.wage) || 0, transport: Number(f.transport) || 0, transport_type: f.transport_type || 'day', active: f.active === '1', color: f.color || '' }).eq('id', s.id), '保存しました');
         if (r.ok) { await loadBase(); render(); }
         return r.ok;
       });

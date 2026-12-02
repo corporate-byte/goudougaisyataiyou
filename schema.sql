@@ -422,3 +422,24 @@ alter table public.notes
 update public.notes set noted_at = created_at;
 alter table public.notes add constraint notes_noted_at_not_future check (noted_at <= created_at + interval '1 day');
 create index on public.notes (noted_at desc);
+
+-- =============================================================
+-- 追加：交通費の計算のしかた（スタッフごと）と、月ごとの調整
+-- =============================================================
+alter table public.staff add column transport_type text not null default 'day'
+  check (transport_type in ('none', 'day', 'visit', 'month'));
+create table public.pay_adjustments (
+  staff_id uuid not null references public.staff(id) on delete cascade,
+  month text not null check (month ~ '^[0-9]{4}-[0-9]{2}$'),
+  transport_extra integer not null default 0,
+  memo text not null default '',
+  updated_at timestamptz not null default now(),
+  primary key (staff_id, month)
+);
+revoke all on public.pay_adjustments from anon;
+grant select, insert, update, delete on public.pay_adjustments to authenticated;
+alter table public.pay_adjustments enable row level security;
+create policy pay_adj_admin_select on public.pay_adjustments for select to authenticated using ((select public.is_admin()));
+create policy pay_adj_admin_insert on public.pay_adjustments for insert to authenticated with check ((select public.is_admin()));
+create policy pay_adj_admin_update on public.pay_adjustments for update to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
+create policy pay_adj_admin_delete on public.pay_adjustments for delete to authenticated using ((select public.is_admin()));
