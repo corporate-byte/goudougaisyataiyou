@@ -450,3 +450,12 @@ create policy pay_adj_admin_delete on public.pay_adjustments for delete to authe
 alter table public.visits
   add column hourly_rate integer check (hourly_rate is null or hourly_rate >= 0),
   add column transport integer check (transport is null or transport >= 0);
+-- 訪問先の時給・交通費はスタッフに見せない（管理者は visit_rates() で読む）
+revoke select on public.visits from authenticated;
+grant select (id, name, service_type_id, active, created_at) on public.visits to authenticated;
+create or replace function public.visit_rates()
+returns table (id uuid, hourly_rate integer, transport integer)
+language sql stable security definer set search_path = ''
+as $$ select v.id, v.hourly_rate, v.transport from public.visits v where public.is_admin() $$;
+revoke execute on function public.visit_rates() from public, anon;
+grant execute on function public.visit_rates() to authenticated;

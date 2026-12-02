@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700&family=Zen+Maru+Gothic:wght@500;700&display=swap">
-<link rel="stylesheet" href="common.css?v=202612021229">
+<link rel="stylesheet" href="common.css?v=202612021231">
 </head>
 <body>
 <div class="wrap">
@@ -204,8 +204,8 @@
 <div id="toast" aria-live="polite"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
-<script src="config.js?v=202612021229"></script>
-<script src="common.js?v=202612021229"></script>
+<script src="config.js?v=202612021231"></script>
+<script src="common.js?v=202612021231"></script>
 <script>
 'use strict';
 const A = { uid: null, me: null, staff: [], profiles: [], services: [], visits: [], settings: { night_rate: 25, ot_rate: 25, ot_hours: 8, accompany_pct: 100 },
@@ -283,17 +283,20 @@ async function fetchAll(build) {
 
 /* ---------- 読み込み ---------- */
 async function loadBase() {
-  const [st, pf, cfg, rq, sv, vs] = await Promise.all([
+  const [st, pf, cfg, rq, sv, vs, vr] = await Promise.all([
     sb.from('staff').select('*').order('created_at'),
     sb.from('profiles').select('*').order('created_at'),
     sb.from('settings').select('*').eq('id', 1).maybeSingle(),
     sb.from('requests').select('*').order('created_at', { ascending: false }).limit(300),
     sb.from('service_types').select('*').order('created_at'),
-    sb.from('visits').select('*').order('created_at'),
+    sb.from('visits').select('id,name,service_type_id,active,created_at').order('created_at'),
+    sb.rpc('visit_rates'),
   ]);
   [st, pf, cfg, rq, sv, vs].forEach(r => { if (r.error) toast(errText(r.error), 'bad'); });
   A.staff = st.data || []; A.profiles = pf.data || []; A.requests = rq.data || [];
   A.services = sv.data || []; A.visits = vs.data || [];
+  /* 時給・交通費は管理者だけが読める関数から取って、訪問先にくっつける */
+  const rates = new Map((vr.data || []).map(x => [x.id, x])); A.visits.forEach(v => { const x = rates.get(v.id); v.hourly_rate = x ? x.hourly_rate : null; v.transport = x ? x.transport : null; });
   if (cfg.data) A.settings = cfg.data;
   $('#cfg-night').value = A.settings.night_rate; $('#cfg-nstart').value = A.settings.night_start || '22:00'; $('#cfg-nend').value = A.settings.night_end || '05:00'; $('#cfg-ot').value = A.settings.ot_rate; $('#cfg-otmin').value = A.settings.ot_hours; $('#cfg-acc').value = A.settings.accompany_pct ?? 100;
 }
